@@ -1,0 +1,597 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Terminus: Clans</title>
+<meta name="claude:search" content="A neon twin-stick arena shooter in the style of classic arcade robot-smashing games. The player moves and fires in eight directions, rescues survivors and fights a boss at the end of each of twenty themed levels. Glowing vector shapes on a black background, with a title card per level.">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/anton@5/index.css">
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
+  canvas{display:block;margin:0 auto;background:#000}
+  body::after{content:'';position:fixed;inset:0;pointer-events:none;z-index:4;background:repeating-linear-gradient(to bottom,rgba(0,0,0,0) 0 2px,rgba(0,0,0,.25) 2px 3px)}
+  #books{position:fixed;left:50%;bottom:30px;transform:translateX(-50%);display:none;padding:10px 18px;border:1px solid #ff2b4a;color:#ff2b4a;background:#000;font:16px Anton,Impact,sans-serif;letter-spacing:2px;text-decoration:none;text-transform:uppercase;box-shadow:0 0 12px #ff2b4a88;z-index:5}
+  #books:hover{background:#ff2b4a;color:#000}
+  #hint{position:fixed;bottom:6px;left:0;right:0;text-align:center;color:#555;font:12px system-ui,sans-serif;pointer-events:none}
+  #other{position:fixed;left:50%;bottom:76px;transform:translateX(-50%);display:none;align-items:center;min-height:44px;
+    padding:10px 16px;border:1px solid #4fe3ff;color:#4fe3ff;background:#000;font:14px Anton,Impact,sans-serif;
+    letter-spacing:2px;text-decoration:none;text-transform:uppercase;box-shadow:0 0 12px #4fe3ff66;z-index:5;box-sizing:border-box}
+  #other:hover,#other:focus-visible{background:#4fe3ff;color:#000;outline:none}
+  /* A 960x640 arena squeezed into a portrait phone is a 390x260 strip with
+     19px controls. Ask for the turn instead of shipping that. */
+  #rotate{display:none}
+  @media (orientation:portrait) and (max-width:820px){
+    canvas,#books,#hint,#other{display:none !important}
+    #rotate{display:flex;position:fixed;inset:0;z-index:6;flex-direction:column;align-items:center;justify-content:center;
+      gap:22px;background:#000;color:#4fe3ff;text-align:center;padding:24px}
+    #rotate .ph{width:86px;height:140px;border:3px solid #4fe3ff;border-radius:12px;box-shadow:0 0 18px #4fe3ff88;
+      animation:turn 2.2s ease-in-out infinite}
+    #rotate h1{font:30px Anton,Impact,sans-serif;letter-spacing:3px;margin:0;text-transform:uppercase}
+    #rotate p{font:16px Georgia,serif;color:#9fb6bd;margin:0;max-width:22em;line-height:1.5}
+    #rotate .by{font:14px Anton,Impact,sans-serif;letter-spacing:4px;color:#ff2bd6;text-transform:uppercase}
+    @keyframes turn{0%,38%{transform:rotate(0)}62%,100%{transform:rotate(-90deg)}}
+  }
+</style>
+<style>#other,#books{display:none !important}</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<a id="books" target="_blank" rel="noopener">Read the Terminus books on Amazon</a>
+<a id="other" href="../holdout/">Also in the cabinet: Terminus: Holdout &rsaquo;</a>
+<div id="hint">Move: WASD · Shoot: arrow keys or mouse · P pause · M music · Touch: left half moves, right half aims</div>
+<div id="rotate" role="note">
+  <div class="ph" aria-hidden="true"></div>
+  <h1>Turn your phone</h1>
+  <p>Terminus: Clans plays across a wide arena. Hold your phone sideways and the clans come to you.</p>
+  <div class="by">Stephen Donald Huff</div>
+</div>
+<script>
+'use strict';
+// ---------------------------------------------------------------------------
+// TERMINUS: CLANS: twin-stick arena shooter. Capital Ideations LLC.
+// 20 levels, each a clan or species from the Terminus books (see LEVELS).
+// Neon-on-black look matches the Terminus icon covers.
+// ---------------------------------------------------------------------------
+const AUTHOR = 'Stephen Donald Huff';
+// Arcade type: Press Start 2P for HUD and prompts (falls back to monospace until it loads).
+try { const ff = new FontFace('Pixel', "url(https://cdn.jsdelivr.net/npm/@fontsource/press-start-2p@5/files/press-start-2p-latin-400-normal.woff2)"); ff.load().then(f => document.fonts.add(f)).catch(() => {}); } catch (e) {}
+// Each novel's emblem (the series Signal ring around the book's own icon), cut from its icon cover.
+// Emblems load from the companion folders deployed beside the game (/terminus/<book>/emblem.png). If one is missing, the card draws the classic ring.
+const EMBLEM = {}; for (const [k, name] of Object.entries({ simians_gate: "Simian's Gate", simians_walk: "Simian's Walk", simians_way: "Simian's Way", terminus: 'Terminus', terminus_ii_control: 'Terminus II (Control)', hatchling: 'Hatchling' })) { const im = new Image(); im.onerror = () => { delete EMBLEM[name]; }; im.src = k + '/emblem.png'; EMBLEM[name] = im; }
+// Tracked Amazon link (tracked_links.csv TL-010, stephenhuff.com author page). Swap for the app tag when the Amazon Ads Manager issues one.
+const BOOKS_URL = 'https://www.amazon.com/stores/author/B0069T916U?maas=maas_adg_E4D1256E1168ECF16AD244151DAC2106_afap_abs&ref_=aa_maas&tag=maas';
+// ---- Music: files from the Music Maker drop into music/; any missing file is skipped silently ----
+const BOOK_TRACK = { "Simian's Gate": 'level_simians_gate', 'Hatchling': 'level_hatchling', "Simian's Walk": 'level_simians_walk', "Simian's Way": 'level_simians_way', 'Terminus': 'level_terminus', 'Kensington Avenue': 'level_kensington_avenue', 'Kensington Avenue · Strangeland': 'level_kensington_avenue', 'Terminus II (Control)': 'level_terminus_ii' };
+const MUS = { cur: null, name: '', muted: false, unlocked: false, cache: {} };
+function track(name) { if (!(name in MUS.cache)) { const a = new Audio(); a.preload = 'auto'; a.loop = !name.startsWith('sting'); a.volume = .55; a.onerror = () => { MUS.cache[name] = null; }; a.src = 'music/' + name + '.ogg'; if (!a.canPlayType('audio/ogg')) a.src = 'music/' + name + '.m4a'; MUS.cache[name] = a; } return MUS.cache[name]; }
+function music(name) { if (MUS.name === name) return; MUS.name = name; if (MUS.cur) { MUS.cur.pause(); MUS.cur = null; } const a = name && track(name); if (!a || MUS.muted || !MUS.unlocked) return; MUS.cur = a; try { a.currentTime = 0; } catch (e) {} a.play().catch(() => {}); }
+function sting(name) { const a = !MUS.muted && MUS.unlocked && track(name); if (a) { try { a.currentTime = 0; } catch (e) {} a.play().catch(() => {}); } }
+function unlockMusic() { if (MUS.unlocked) return; MUS.unlocked = true; const n = MUS.name; MUS.name = ''; music(n); }
+['pointerdown', 'keydown', 'touchstart'].forEach(ev => addEventListener(ev, unlockMusic, { once: false, passive: true }));
+addEventListener('keydown', e => { if (e.code === 'KeyM') { MUS.muted = !MUS.muted; if (MUS.muted && MUS.cur) MUS.cur.pause(); else { const n = MUS.name; MUS.name = ''; music(n); } } });
+let lastState = '';
+const booksEl = document.getElementById('books');
+const otherEl = document.getElementById('other'); booksEl.href = BOOKS_URL;
+['pointerdown', 'mousedown', 'touchstart', 'keydown'].forEach(ev => booksEl.addEventListener(ev, e => e.stopPropagation()));
+const cv = document.getElementById('c'), cx = cv.getContext('2d');
+let W = 0, H = 0, S = 1; // S = scale factor from logical 960x640 arena
+const AW = 960, AH = 640;
+function resize() {
+  const vw = innerWidth, vh = innerHeight - 22;
+  S = Math.min(vw / AW, vh / AH); W = Math.floor(AW * S); H = Math.floor(AH * S);
+  const dpr = devicePixelRatio || 1; cv.width = W * dpr; cv.height = H * dpr;
+  cv.style.width = W + 'px'; cv.style.height = H + 'px'; cx.setTransform(dpr * S, 0, 0, dpr * S, 0, 0);
+}
+addEventListener('resize', resize); resize();
+
+// ---- Level data: every clan/boss is from the Terminus bible (Editor to confirm details) ----
+// enemy kinds: grunt (chaser), drift (wanderer), shoot (ranged), tank (unkillable pusher),
+// spawn (spawner), split (splits on death), dash (charger), orbit (circles player)
+const LEVELS = [
+  { n:'WAITERS CLAN', book:"Simian's Gate", col:'#4fe3ff', boss:'The Head Table', icon:'tray',   mix:{grunt:18, drift:6}, survivors:4, pat:'wall' },
+  { n:'LANDSCAPERS CLAN', book:"Simian's Gate", col:'#7dff4f', boss:'The Mower', icon:'blade', mix:{grunt:16, dash:6}, survivors:4, pat:'charge' },
+  { n:'ENFORCERS CLAN', book:"Simian's Gate", col:'#ffd23f', boss:'Enforcer Captain', icon:'shield', mix:{grunt:14, shoot:6}, survivors:5, pat:'sniper' },
+  { n:'TRUCK CLAN', book:"Simian's Gate", col:'#ff8a3d', boss:'Big Rig', icon:'wheel', mix:{dash:12, tank:3, grunt:8}, survivors:5, pat:'charge' },
+  { n:'ICE-CREAM CLAN', book:'Hatchling', col:'#ff6ad5', boss:'The Ice-Cream Man', icon:'cone', mix:{grunt:14, split:8}, survivors:5, pat:'mortar' },
+  { n:'BRIGHT MONDAY', book:"Simian's Gate", col:'#ff2b4a', boss:'The Pack', icon:'fang', mix:{grunt:30, dash:8}, survivors:6, pat:'spawner' },
+  { n:'BUILDER / SCYTHE CLAN', book:"Simian's Walk", col:'#b8ff3d', boss:'The Eco-Witch of Denver', icon:'scythe', mix:{grunt:14, spawn:3, shoot:4}, survivors:5, pat:'spawner' },
+  { n:'MASTER GREENSKEEPERS', book:"Simian's Way", col:'#3dffa1', boss:'Master Greenskeeper Bido', icon:'flag', mix:{drift:10, shoot:8, dash:4}, survivors:5, pat:'sniper' },
+  { n:'CHARNEL-CHOIR CLAN', book:"Simian's Way", col:'#c79bff', boss:'Born-Again Billy-Bob Jones', icon:'cross', mix:{orbit:10, grunt:12, shoot:4}, survivors:6, pat:'spiral' },
+  { n:'IMMACULATE STRANGULATION', book:'Terminus', col:'#e6e6e6', boss:'Guide', icon:'crow', mix:{dash:12, orbit:8}, survivors:5, pat:'charge' },
+  { n:'RABBIT CLAN', book:'Terminus', col:'#f5f5ff', boss:'Big White Rabbit', icon:'mallet', mix:{grunt:18, tank:4, split:4}, survivors:6, pat:'mortar' },
+  { n:'TONOPAH', book:'Terminus', col:'#d9a84f', boss:'The Hillbilly Boss', icon:'jug', mix:{shoot:10, grunt:14}, survivors:6, pat:'shotgun' },
+  { n:'WARM SPRINGS JAIL', book:'Terminus', col:'#8fa3ff', boss:'Chief Dunham', icon:'bars', mix:{tank:5, grunt:16, shoot:5}, survivors:6, pat:'wall' },
+  { n:'DONNER PASS', book:'Hatchling', col:'#9cf0ff', boss:'The ATV Pack', icon:'peak', mix:{dash:18, grunt:8}, survivors:6, pat:'charge' },
+  { n:'HARROWGATE CREW', book:'Kensington Avenue', col:'#ff4f8b', boss:'Brody "Beast"', icon:'el', mix:{grunt:18, shoot:6, tank:3}, survivors:6, pat:'shotgun' },
+  { n:'THE CRICKETS', book:'Terminus II (Control)', col:'#a6ff00', boss:'The Song', icon:'wave', mix:{orbit:14, split:8, dash:6}, survivors:7, pat:'spiral' },
+  { n:'SLUG PEOPLE', book:'Terminus II (Control)', col:'#5bd6b0', boss:'The Moss Hulk', icon:'drop', mix:{tank:6, spawn:4, drift:10}, survivors:7, pat:'mortar' },
+  { n:'THE STINKBUGS', book:'Hatchling', col:'#c6ff6b', boss:'The Cigar Ship', icon:'bug', mix:{shoot:12, split:10, orbit:6}, survivors:7, pat:'wall' },
+  { n:'THE MIMICS', book:'Kensington Avenue · Strangeland', col:'#ff3dff', boss:'The Sentinel', icon:'mask', mix:{split:14, grunt:14, spawn:3, shoot:5}, survivors:8, pat:'teleport' },
+  { n:'THE THIRD SIGNAL', book:'Terminus', col:'#4fe3ff', boss:'SETI-Tech Tower', icon:'dish', mix:{grunt:20, shoot:8, dash:8, orbit:8, tank:3}, survivors:8, pat:'spiral' },
+];
+// Book filter for the per-novel companions: ?book=simians_gate plays only that novel's clans.
+const BOOK_KEYS = { simians_gate: "Simian's Gate", hatchling: 'Hatchling', simians_walk: "Simian's Walk", simians_way: "Simian's Way", terminus: 'Terminus', terminus_ii_control: 'Terminus II (Control)', kensington_avenue: 'Kensington Avenue' };
+const BOOK = (() => { try { const k = new URLSearchParams(location.search).get('book'); return BOOK_KEYS[k] ? k : null; } catch (e) { return null; } })();
+if (BOOK) { const keep = LEVELS.filter(L => L.book.split(' · ').includes(BOOK_KEYS[BOOK])); if (keep.length) LEVELS.splice(0, LEVELS.length, ...keep); }
+
+// ---- Input ----
+const keys = {}; let mouse = { x:0, y:0, down:false };
+addEventListener('keydown', e => { keys[e.code] = true; if (e.code === 'KeyP') paused = !paused;
+  if (state === 'title') { if (e.code === 'ArrowUp' || e.code === 'KeyW') menuIx = (menuIx + MODES.length - 1) % MODES.length;
+                           if (e.code === 'ArrowDown' || e.code === 'KeyS') menuIx = (menuIx + 1) % MODES.length; }
+  if (state !== 'play' && (e.code === 'Enter' || e.code === 'Space')) advance(); if (e.code.startsWith('Arrow')) e.preventDefault(); });
+addEventListener('keyup', e => { keys[e.code] = false; });
+// Focus loss never fires keyup, so a held key stays down and the player drifts on return.
+// Clear all input and pause when the tab or window loses focus. (Jimbo, Dec 21)
+function releaseAllInput() { for (const k in keys) keys[k] = false; touch.move = null; touch.aim = null; }
+addEventListener('blur', () => { releaseAllInput(); if (state === 'play') paused = true; });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { releaseAllInput(); if (state === 'play') paused = true; } });
+const toArena = (px, py) => { const r = cv.getBoundingClientRect(); return { x: (px - r.left) / S, y: (py - r.top) / S }; };
+cv.addEventListener('mousemove', e => { const p = toArena(e.clientX, e.clientY); mouse.x = p.x; mouse.y = p.y; });
+cv.addEventListener('mousedown', e => { mouse.down = true;
+  if (state === 'title') { const h = menuHit(toArena(e.clientX, e.clientY)); if (h >= 0) menuIx = h; }
+  if (state !== 'play') advance(); });
+addEventListener('mouseup', () => mouse.down = false);
+// touch twin sticks: left half = move, right half = aim+fire
+const touch = { move:null, aim:null };
+cv.addEventListener('touchstart', e => { e.preventDefault();
+  if (state === 'title' && e.changedTouches[0]) { const h = menuHit(toArena(e.changedTouches[0].clientX, e.changedTouches[0].clientY)); if (h >= 0) menuIx = h; }
+  if (state !== 'play') { advance(); return; }
+  for (const t of e.changedTouches) { const p = toArena(t.clientX, t.clientY); const s = { id:t.identifier, ox:p.x, oy:p.y, x:p.x, y:p.y };
+    if (p.x < AW / 2 && !touch.move) touch.move = s; else if (!touch.aim) touch.aim = s; } }, { passive:false });
+cv.addEventListener('touchmove', e => { e.preventDefault(); for (const t of e.changedTouches) { const p = toArena(t.clientX, t.clientY);
+    for (const k of ['move', 'aim']) if (touch[k] && touch[k].id === t.identifier) { touch[k].x = p.x; touch[k].y = p.y; } } }, { passive:false });
+cv.addEventListener('touchend', e => { for (const t of e.changedTouches) for (const k of ['move', 'aim']) if (touch[k] && touch[k].id === t.identifier) touch[k] = null; });
+
+// ---- Audio (tiny synth; Music Maker's score replaces this later) ----
+let ac = null; function beep(f, d = 0.06, type = 'square', v = 0.04) { try { ac = ac || new AudioContext(); const o = ac.createOscillator(), g = ac.createGain();
+  o.type = type; o.frequency.value = f; g.gain.value = v; g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + d); o.connect(g).connect(ac.destination); o.start(); o.stop(ac.currentTime + d); } catch (e) {} }
+
+// Sound effects: the Music Maker is the sole source of game and app sounds. His files go in sfx/<name>.ogg (or .m4a).
+// v01 set delivered Dec 21 2026 by Hampton Van Pelting; licence: Publications\_music\terminus_clans\sfx\LICENCE.md
+// Until a file exists, a synthesized placeholder beep plays instead.
+const SFX = {}, POOL = {}, POOL_N = 4;
+function sfx(name, ...beepArgs) { if (typeof MUS !== 'undefined' && MUS.muted) return;
+  if (name === 'enemy_die') name = ['enemy_die', 'enemy_die_2', 'enemy_die_3'][Math.random() * 3 | 0];
+  let a = SFX[name];
+  if (a === undefined) { a = new Audio(); a.preload = 'auto'; a.volume = .6; a.onerror = () => { SFX[name] = null; }; a.oncanplaythrough = () => { a.ok = true; }; a.src = 'sfx/' + name + (a.canPlayType('audio/ogg') ? '.ogg' : '.m4a'); SFX[name] = a; }
+  if (!a || !a.ok) { beep(...beepArgs); return; }
+  // Cloning a fresh element per shot made about ten detached <audio> elements a
+  // second under fire. iOS caps how many media elements may exist at once and
+  // then silently stops playing anything, so rapid fire killed the sound.
+  // A small round-robin pool per effect reuses the same few elements instead.
+  let p = POOL[name];
+  if (!p) { p = POOL[name] = { els: [], i: 0 };
+    for (let k = 0; k < POOL_N; k++) { const c = a.cloneNode(); c.volume = a.volume; p.els.push(c); } }
+  const c = p.els[p.i]; p.i = (p.i + 1) % POOL_N;
+  try { c.currentTime = 0; } catch (e) {}
+  c.play().catch(() => {}); }
+
+// ---- Game state ----
+let state = 'title', paused = false, levelIx = 0, score = 0, lives = 3, best = 0;
+// LAST STAND (Milton, Dec 27): a second mode. The campaign is twenty fixed clans and ends;
+// an arcade game people keep on their phone needs a run that never ends and a number to beat.
+// It reuses every clan, boss pattern, emblem and sound already shipped - no new assets.
+const MODES = ['campaign', 'last'];
+let mode = 'campaign', menuIx = 0, wave = 0, waveBoss = false, waveBossDone = false, mult = 1;
+let bestLS = 0, bestWave = 0;
+// Records are kept per book, so a companion page can show what you have done in that
+// book's clans rather than one number smeared across the whole series.
+const SK = BOOK ? '_' + BOOK : '';
+try { best = +localStorage.getItem('tc_best' + SK) || 0;
+      bestLS = +localStorage.getItem('tc_best_ls' + SK) || 0;
+      bestWave = +localStorage.getItem('tc_wave_ls' + SK) || 0; } catch (e) {}
+// A companion page can hand the player straight to its mode: ?book=hatchling&mode=last
+if (new URLSearchParams(location.search).get('mode') === 'last') menuIx = 1;
+const ENDLESS = () => mode === 'last';
+// Every point awarded goes through here so the wave multiplier applies everywhere at once.
+function award(n) { const g = Math.round(n * mult); score += g; return g; }
+let P, foes, shots, eshots, people, parts, boss, cardT, rescueChain, flash;
+const rnd = (a, b) => a + Math.random() * (b - a), clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+// Wrap-around arena (Stephen, Dec 21): like Asteroids, every edge is pass-through. The play field runs x 0..AW, y TOP..AH.
+const TOP = 44, FH = () => AH - TOP;
+const wrap = o => { if (o.x < 0) o.x += AW; else if (o.x >= AW) o.x -= AW; if (o.y < TOP) o.y += FH(); else if (o.y >= AH) o.y -= FH(); };
+const wd = (d, span) => d - span * Math.round(d / span);            // shortest signed delta across the seam
+const tdx = (a, b) => wd(b.x - a.x, AW), tdy = (a, b) => wd(b.y - a.y, FH());
+const dist = (a, b) => Math.hypot(tdx(a, b), tdy(a, b));
+
+function edgeSpawn() { // spawn away from the player
+  for (let i = 0; i < 30; i++) { const p = { x: rnd(30, AW - 30), y: rnd(60, AH - 30) }; if (!P || dist(p, P) > 220) return p; } return { x: 40, y: 80 };
+}
+// PACING (App Developer, Dec 28 2026, panel revision 1): the game starts much slower than feels right and quickens on every level.
+// paceOf(0) = 0.5 (half speed, half the bullets' speed, half as often); paceOf(19) = 1.0 (the old full pace).
+// targetFoes(i) is a monotonic head-count (12 at level 1 to 42 at level 20), so no level is a spike (old level 6 had 38, level 7 had 21).
+const paceOf = i => 0.5 + 0.5 * (i / 19);
+const targetFoes = i => Math.round(12 + 30 * (i / 19));
+function startLevel(i) {
+  levelIx = i; const L = LEVELS[i];
+  P = { x: AW / 2, y: AH / 2 + 20, r: 9, cd: 0, inv: 120, ang: -Math.PI / 2 };
+  foes = []; shots = []; eshots = []; parts = []; people = []; boss = null; rescueChain = 0; flash = 0;
+  const tier = (1 + i * 0.06) * paceOf(i);
+  const mixTot = Object.values(L.mix).reduce((a, b) => a + b, 0), mixK = targetFoes(i) / mixTot;
+  for (const [k, n] of Object.entries(L.mix)) for (let j = 0, m = Math.max(1, Math.round(n * mixK)); j < m; j++) foes.push(makeFoe(k, edgeSpawn(), tier));
+  for (let j = 0; j < L.survivors; j++) { const p = edgeSpawn(); people.push({ x: p.x, y: p.y, vx: rnd(-.5, .5), vy: rnd(-.5, .5), r: 7 }); }
+  state = 'card'; cardT = 0;
+}
+// One LAST STAND wave: the clan cycles through the book, the crowd and the tier climb,
+// a boss fronts every fifth wave and a spare life lands every tenth.
+function startWave(w) {
+  wave = w; levelIx = (w - 1) % LEVELS.length; const L = LEVELS[levelIx];
+  if (w > 1 && w % 10 === 1 && lives < 5) lives++;
+  P = { x: AW / 2, y: AH / 2 + 20, r: 9, cd: 0, inv: 120, ang: -Math.PI / 2 };
+  foes = []; shots = []; eshots = []; parts = []; people = []; boss = null; rescueChain = 0; flash = 0;
+  waveBoss = w % 5 === 0; waveBossDone = false;
+  mult = 1 + Math.floor((w - 1) / 5) * 0.25;
+  const tier = 1 + (w - 1) * 0.05, scale = Math.min(2.6, 0.55 + w * 0.09);
+  // Spawners and tanks scale slower: a spawner multiplies itself, so a flat ramp floods the arena.
+  let budget = 70;
+  for (const [k, n] of Object.entries(L.mix)) {
+    const sc = (k === 'spawn' || k === 'tank') ? Math.min(scale, 1.6) : scale;
+    const c = Math.max(1, Math.round(n * sc));
+    for (let j = 0; j < c && budget > 0; j++, budget--) foes.push(makeFoe(k, edgeSpawn(), tier));
+  }
+  for (let j = 0; j < L.survivors; j++) { const p = edgeSpawn(); people.push({ x: p.x, y: p.y, vx: rnd(-.5, .5), vy: rnd(-.5, .5), r: 7 }); }
+  state = 'card'; cardT = 0;
+}
+function makeFoe(kind, p, tier) {
+  const base = { kind, x: p.x, y: p.y, vx: 0, vy: 0, r: 10, hp: 1, t: rnd(0, 100), sp: 1 };
+  switch (kind) {
+    case 'grunt': return { ...base, sp: rnd(.7, 1.1) * tier };
+    case 'drift': return { ...base, sp: .8 * tier, vx: rnd(-1, 1), vy: rnd(-1, 1) };
+    case 'shoot': return { ...base, sp: .5 * tier, cd: rnd(60, 160) };
+    case 'tank':  return { ...base, r: 16, hp: Infinity, sp: .45 * tier };
+    case 'spawn': return { ...base, r: 14, hp: 4, sp: .4, cd: rnd(120, 220) };
+    case 'split': return { ...base, r: 12, hp: 1, sp: .8 * tier, gen: 0 };
+    case 'dash':  return { ...base, sp: 3.4 * tier, cd: rnd(40, 120), mode: 0 };
+    case 'orbit': return { ...base, sp: .02 * tier, ang: rnd(0, 6.28), rad: rnd(140, 230) };
+  }
+}
+function makeBoss() {
+  const L = LEVELS[levelIx]; const hp = ENDLESS() ? 26 + wave * 7 : 30 + levelIx * 6;
+  boss = { x: AW / 2, y: 120, r: 34, hp, max: hp, t: 0, cd: 60, name: L.boss };
+  for (let k = 0; k < 6; k++) burst(boss.x, boss.y, L.col, 4);
+  sfx('level_start', 110, .4, 'sawtooth', .06);
+}
+function burst(x, y, col, n = 10) { for (let i = 0; i < n; i++) { const a = rnd(0, 6.28), s = rnd(1, 4); parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: rnd(20, 40), col }); } }
+
+function advance() {
+  if (state === 'title') { score = 0; lives = 3; mult = 1; mode = MODES[menuIx]; if (ENDLESS()) startWave(1); else startLevel(0); }
+  else if (state === 'card' && cardT > 30) state = 'play';
+  else if (state === 'clear') { if (ENDLESS()) startWave(wave + 1); else if (levelIx + 1 < LEVELS.length) startLevel(levelIx + 1); else state = 'won'; }
+  else if (state === 'over' || state === 'won') state = 'title';
+}
+
+function hitPlayer() {
+  if (P.inv > 0) return; lives--; burst(P.x, P.y, '#fff', 30); sfx('player_hit', 80, .5, 'sawtooth', .07); flash = 10;
+  P.inv = 150; P.x = AW / 2; P.y = AH / 2 + 20; eshots = [];
+  for (const f of foes) if (dist(f, P) < 160) { f.x = edgeSpawn().x; f.y = 60; }
+  if (lives <= 0) { state = 'over';
+    try {
+      if (ENDLESS()) { if (score > bestLS) { bestLS = score; localStorage.setItem('tc_best_ls' + SK, bestLS); }
+                       if (wave > bestWave) { bestWave = wave; localStorage.setItem('tc_wave_ls' + SK, bestWave); } }
+      else if (score > best) { best = score; localStorage.setItem('tc_best' + SK, best); }
+    } catch (e) {} }
+}
+
+// ---- Update ----
+function update() {
+  if (state === 'card') { cardT++; return; }
+  if (state !== 'play' || paused) return;
+  const L = LEVELS[levelIx];
+  // movement
+  let mx = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0), my = (keys.KeyS ? 1 : 0) - (keys.KeyW ? 1 : 0);
+  if (touch.move) { const dx = touch.move.x - touch.move.ox, dy = touch.move.y - touch.move.oy, m = Math.hypot(dx, dy); if (m > 6) { mx = dx / Math.max(m, 40); my = dy / Math.max(m, 40); } }
+  const mm = Math.hypot(mx, my); if (mm > 1) { mx /= mm; my /= mm; }
+  P.x += mx * 3.6; P.y += my * 3.6; wrap(P);
+
+  if (P.inv > 0) P.inv--;
+  // aiming / fire
+  let ax = (keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0), ay = (keys.ArrowDown ? 1 : 0) - (keys.ArrowUp ? 1 : 0);
+  if (mouse.down) { ax = mouse.x - P.x; ay = mouse.y - P.y; }
+  if (touch.aim) { ax = touch.aim.x - touch.aim.ox; ay = touch.aim.y - touch.aim.oy; if (Math.hypot(ax, ay) < 8) { ax = 0; ay = 0; } }
+  // heading: the ship faces where it fires; when not firing it faces its direction of travel; stopped, it holds its heading
+  const fx = (ax || ay) ? ax : mx, fy = (ax || ay) ? ay : my;
+  if (fx || fy) { const want = Math.atan2(fy, fx); let d = want - P.ang; d = Math.atan2(Math.sin(d), Math.cos(d));
+    const rate = (ax || ay) ? 0.6 : 0.35; P.ang = Math.atan2(Math.sin(P.ang + d * rate), Math.cos(P.ang + d * rate)); }
+  if (P.cd > 0) P.cd--;
+  if ((ax || ay) && P.cd === 0) { const m = Math.hypot(ax, ay); shots.push({ x: P.x + ax / m * 11, y: P.y + ay / m * 11, vx: ax / m * 11, vy: ay / m * 11, life: 70 }); P.cd = 6; sfx('shot', 880, .03, 'square', .015); }
+  shots = shots.filter(s => (s.x += s.vx, s.y += s.vy, wrap(s), --s.life > 0));
+  // foes
+  for (const f of foes) {
+    f.t++; const dx = tdx(f, P), dy = tdy(f, P), d = Math.hypot(dx, dy) || 1, ox = f.x, oy = f.y;
+    switch (f.kind) {
+      case 'grunt': case 'split': f.x += dx / d * f.sp; f.y += dy / d * f.sp; break;
+      case 'drift': if (f.t % 90 === 0) { f.vx = rnd(-1, 1); f.vy = rnd(-1, 1); } f.x += f.vx * f.sp; f.y += f.vy * f.sp; break;
+      case 'shoot': f.x += dx / d * f.sp * (d > 220 ? 1 : -0.6); f.y += dy / d * f.sp * (d > 220 ? 1 : -0.6);
+        if (--f.cd <= 0) { eshots.push({ x: f.x, y: f.y, vx: dx / d * 3.4 * paceOf(levelIx), vy: dy / d * 3.4 * paceOf(levelIx) }); f.cd = rnd(90, 170) / (1 + levelIx * 0.03); } break;
+      case 'tank': f.x += dx / d * f.sp; f.y += dy / d * f.sp; for (const p of people) if (dist(p, f) < f.r + p.r) { p.dead = true; burst(p.x, p.y, '#888', 8); } break;
+      case 'spawn': f.x += Math.cos(f.t / 50) * f.sp; f.y += Math.sin(f.t / 70) * f.sp;
+        if (--f.cd <= 0 && foes.length < 90) { foes.push(makeFoe('grunt', { x: f.x, y: f.y }, (1 + levelIx * .06) * paceOf(levelIx))); f.cd = rnd(160, 260); } break;
+      case 'dash': if (f.mode === 0) { if (--f.cd <= 0) { f.mode = 1; f.vx = dx / d * f.sp; f.vy = dy / d * f.sp; f.cd = 35; } }
+        else { f.x += f.vx; f.y += f.vy; if (--f.cd <= 0) { f.mode = 0; f.cd = rnd(50, 110); } } break;
+      case 'orbit': f.ang += f.sp; f.rad = Math.max(40, f.rad - .08); f.x += (dx + Math.cos(f.ang) * f.rad) * .05; f.y += (dy + Math.sin(f.ang) * f.rad) * .05; break;
+    }
+    // GENERAL RULE (Stephen, Dec 21): everything faces its firing direction while firing/aiming, otherwise its direction of travel.
+    const aiming = f.kind === 'shoot' || (f.kind === 'dash' && f.mode === 0);
+    const tx = aiming ? dx : f.x - ox, ty = aiming ? dy : f.y - oy;
+    if (f.face === undefined) f.face = Math.atan2(dy, dx);
+    if (aiming || Math.hypot(tx, ty) > 0.05) { let dd = Math.atan2(ty, tx) - f.face; dd = Math.atan2(Math.sin(dd), Math.cos(dd)); f.face += dd * (f.kind === 'dash' && f.mode === 1 ? 1 : 0.25); }
+    wrap(f);
+    if (dist(f, P) < f.r + P.r - 2) hitPlayer();
+  }
+  // boss
+  if (boss) {
+    boss.t++; const dx = tdx(boss, P), dy = tdy(boss, P), d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d;
+    const pat = L.pat || 'ring', hard = 1 + levelIx / 20, shoot = (a, v, big) => eshots.push({ x: boss.x, y: boss.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, big, life: 0 });
+    const aim = Math.atan2(dy, dx);
+    // movement: chargers lunge, teleporters blink, the rest drift and stalk
+    if (pat === 'charge') {
+      if (boss.dash > 0) { boss.x += boss.vx; boss.y += boss.vy; boss.dash--; if (boss.t % 3 === 0) burst(boss.x, boss.y, L.col, 1); }
+      else { boss.x += Math.cos(boss.t / 40) * 1.2; boss.y += Math.sin(boss.t / 33) * .8; }
+    } else if (pat === 'teleport') {
+      if (boss.t % 150 === 0) { burst(boss.x, boss.y, L.col, 14); boss.x = rnd(60, AW - 60); boss.y = rnd(90, AH - 60); if (dist(boss, P) < 160) { boss.x = AW - boss.x; boss.y = clamp(AH - boss.y, 90, AH - 60); } burst(boss.x, boss.y, L.col, 14); sfx('boss_teleport', 900, .12, 'sine', .03); }
+    } else { boss.x += Math.cos(boss.t / 60) * 1.8 + ux * .35; boss.y += Math.sin(boss.t / 47) * 1.2 + uy * .25; }
+    wrap(boss);
+    // facing rule: a charging boss faces its charge; otherwise it faces its line of fire (the player)
+    { const ch = pat === 'charge' && boss.dash > 0; const want = ch ? Math.atan2(boss.vy, boss.vx) : Math.atan2(dy, dx);
+      if (boss.face === undefined) boss.face = want; let dd = want - boss.face; dd = Math.atan2(Math.sin(dd), Math.cos(dd)); boss.face += dd * (ch ? 0.5 : 0.12); }
+    if (--boss.cd <= 0) {
+      let cd = 70; const pace = paceOf(levelIx), _n0 = eshots.length;
+      if (pat === 'ring') { const n = 8 + (levelIx >> 2); for (let k = 0; k < n; k++) shoot(boss.t / 30 + k * 6.283 / n, 2.8); cd = 70; }
+      else if (pat === 'spiral') { for (let k = 0; k < 3; k++) shoot(boss.t / 9 + k * 2.094, 3.0); cd = 6; }
+      else if (pat === 'shotgun') { for (let k = -3; k <= 3; k++) shoot(aim + k * .13, 4.2 + Math.abs(k) * .1); cd = 55; }
+      else if (pat === 'sniper') { for (let k = 0; k < 3; k++) setTimeout(() => boss && eshots.push({ x: boss.x, y: boss.y, vx: (P.x - boss.x) / (Math.hypot(P.x - boss.x, P.y - boss.y) || 1) * 7 * pace, vy: (P.y - boss.y) / (Math.hypot(P.x - boss.x, P.y - boss.y) || 1) * 7 * pace }), k * 110); cd = 75; }
+      else if (pat === 'charge') { boss.vx = ux * 7 * hard * pace; boss.vy = uy * 7 * hard * pace; boss.dash = 34; for (let k = 0; k < 6; k++) shoot(k * 1.047, 2.2); cd = 110; }
+      else if (pat === 'mortar') { shoot(aim, 1.6, 1); cd = 65; }
+      else if (pat === 'spawner') { for (let k = 0; k < 2 + (levelIx >> 3); k++) foes.push(makeFoe('grunt', { x: boss.x + rnd(-30, 30), y: boss.y + rnd(-30, 30) }, (1 + levelIx * .06) * paceOf(levelIx))); shoot(aim, 3.6); cd = 120; }
+      else if (pat === 'wall') { const vert = (boss.t / 90 | 0) % 2; const gap = rnd(.2, .8); for (let k = 0; k < 14; k++) { const f = k / 13; if (Math.abs(f - gap) < .09) continue; eshots.push(vert ? { x: f * AW, y: 70, vx: 0, vy: 2.4 } : { x: 10, y: 80 + f * (AH - 100), vx: 2.4, vy: 0 }); } cd = 95; }
+      else if (pat === 'teleport') { for (let k = 0; k < 10; k++) shoot(k * .628 + boss.t, 2.6); shoot(aim, 4.6); cd = 75; }
+      for (let q = _n0; q < eshots.length; q++) { eshots[q].vx *= pace; eshots[q].vy *= pace; }
+      boss.cd = Math.max(pat === 'spiral' ? 5 : 30, Math.round(cd / hard / pace)); sfx('boss_fire', 160, .06, 'triangle', .025);
+    }
+    if (dist(boss, P) < boss.r + P.r) hitPlayer();
+  }
+  const shards = [];
+  eshots = eshots.filter(s => { s.x += s.vx; s.y += s.vy;
+    if (s.big && ++s.life > 60) { for (let k = 0; k < 10; k++) shards.push({ x: s.x, y: s.y, vx: Math.cos(k * .628) * 2.6, vy: Math.sin(k * .628) * 2.6 }); burst(s.x, s.y, '#ff3b3b', 6); return false; }
+    if (dist(s, P) < P.r + (s.big ? 8 : 3)) { hitPlayer(); return false; } return s.x > 0 && s.x < AW && s.y > 40 && s.y < AH; });
+  eshots.push(...shards);
+  // shots vs foes / boss
+  for (const s of shots) {
+    for (const f of foes) if (!f.dead && dist(s, f) < f.r + 3) {
+      s.dead = true;
+      if (f.hp === Infinity) { f.x += s.vx * 1.4; f.y += s.vy * 1.4; break; } // tanks get pushed back, Robotron-style
+      if (--f.hp <= 0) { f.dead = true; award(f.kind === 'spawn' ? 250 : 100); burst(f.x, f.y, L.col); sfx('enemy_die', 220 + Math.random() * 200, .05, 'square', .02);
+        if (f.kind === 'split' && f.gen < 2) for (let k = 0; k < 2; k++) foes.push({ ...makeFoe('split', { x: f.x + rnd(-8, 8), y: f.y + rnd(-8, 8) }, (1 + levelIx * .06) * paceOf(levelIx)), r: f.r - 3, gen: f.gen + 1, sp: f.sp * 1.25 }); }
+      break; }
+    if (boss && !s.dead && dist(s, boss) < boss.r) { s.dead = true; boss.hp--; burst(s.x, s.y, L.col, 3);
+      if (boss.hp <= 0) { award(5000 + (ENDLESS() ? wave * 300 : levelIx * 500)); for (let k = 0; k < 8; k++) burst(boss.x + rnd(-30, 30), boss.y + rnd(-30, 30), L.col, 16); sfx('boss_die', 60, .9, 'sawtooth', .08); boss = null; flash = 14; } }
+  }
+  shots = shots.filter(s => !s.dead); foes = foes.filter(f => !f.dead);
+  // survivors: wander; touch = rescue
+  for (const p of people) { if (Math.random() < .01) { p.vx = rnd(-.6, .6); p.vy = rnd(-.6, .6); } p.x += p.vx; p.y += p.vy; wrap(p);
+    for (const f of foes) if (f.kind === 'grunt' && dist(f, p) < f.r + p.r && Math.random() < .02) { p.dead = true; burst(p.x, p.y, '#888', 8); }
+    if (!p.dead && dist(p, P) < P.r + p.r + 2) { p.dead = true; p.saved = true; rescueChain++; const pts = award(Math.min(5, rescueChain) * 1000); parts.push({ x: p.x, y: p.y - 10, vx: 0, vy: -.6, life: 50, col: '#fff', txt: pts }); sfx('rescue', 660, .12, 'sine', .05); beep(990, .12, 'sine', .04); } }
+  people = people.filter(p => !p.dead);
+  parts = parts.filter(q => (q.x += q.vx, q.y += q.vy, q.vx *= .95, q.vy *= .95, --q.life > 0));
+  if (flash > 0) flash--;
+  // wave logic: clear all killable foes -> boss -> level clear
+  const killable = foes.filter(f => f.hp !== Infinity).length;
+  if (killable === 0 && !boss && state === 'play') {
+    if (ENDLESS()) { if (waveBoss && !waveBossDone) { makeBoss(); waveBossDone = true; } else { foes = []; state = 'clear'; } }
+    else if (!L.bossDone) { makeBoss(); L.bossDone = true; }
+    else { foes = []; state = 'clear'; L.bossDone = false; if (levelIx < 5) lives = Math.min(5, lives + 1);
+      try { const done = new Set(JSON.parse(localStorage.getItem('tc_broken' + SK) || '[]'));
+            done.add(L.n); localStorage.setItem('tc_broken' + SK, JSON.stringify([...done])); } catch (e) {} } }
+}
+
+// ---- Drawing (neon vector, matches the icon covers) ----
+function glow(col, blur = 12) { cx.shadowColor = col; cx.shadowBlur = blur; cx.strokeStyle = col; cx.fillStyle = col; }
+function noGlow() { cx.shadowBlur = 0; }
+function ring(x, y, r, col, ticks = true) {
+  glow(col, 14); cx.lineWidth = 2.2; cx.setLineDash([r * .32, r * .12]); cx.beginPath(); cx.arc(x, y, r, 0, 6.283); cx.stroke(); cx.setLineDash([]);
+  cx.lineWidth = 1; cx.globalAlpha = .5; cx.setLineDash([2, 5]); cx.beginPath(); cx.arc(x, y, r * .9, 0, 6.283); cx.stroke(); cx.setLineDash([]); cx.globalAlpha = 1;
+  if (ticks) for (let k = 0; k < 4; k++) { const a = k * Math.PI / 2 - Math.PI / 2; cx.save(); cx.translate(x + Math.cos(a) * r, y + Math.sin(a) * r); cx.rotate(a + Math.PI / 2);
+    cx.beginPath(); cx.moveTo(0, -5); cx.lineTo(4, 3); cx.lineTo(-4, 3); cx.closePath(); cx.fill(); cx.restore(); }
+}
+// one simple icon per clan, drawn with strokes
+function icon(name, x, y, s, col) {
+  cx.save(); cx.translate(x, y); cx.scale(s / 40, s / 40); glow(col, 16); cx.lineWidth = 3; cx.lineJoin = 'round'; cx.lineCap = 'round';
+  const L = (pts, close) => { cx.beginPath(); cx.moveTo(pts[0], pts[1]); for (let i = 2; i < pts.length; i += 2) cx.lineTo(pts[i], pts[i + 1]); if (close) cx.closePath(); cx.stroke(); };
+  const C = (x0, y0, r, a0 = 0, a1 = 6.283) => { cx.beginPath(); cx.arc(x0, y0, r, a0, a1); cx.stroke(); };
+  switch (name) {
+    case 'tray': C(0, 6, 20, Math.PI, 0); L([-26, 6, 26, 6]); L([0, -14, 0, -20]); break;
+    case 'blade': L([-22, 18, 14, -18]); L([14, -18, 24, -8, 6, 10], false); break;
+    case 'shield': L([0, -24, 20, -14, 16, 12, 0, 24, -16, 12, -20, -14], true); L([0, -10, 0, 10]); break;
+    case 'wheel': C(0, 0, 20); C(0, 0, 6); for (let k = 0; k < 6; k++) { const a = k * 1.047; L([Math.cos(a) * 6, Math.sin(a) * 6, Math.cos(a) * 20, Math.sin(a) * 20]); } break;
+    case 'cone': L([-14, -6, 0, 26, 14, -6]); C(-6, -10, 9, Math.PI, 0); C(6, -10, 9, Math.PI, 0); L([-10, 4, 8, 0]); break;
+    case 'fang': L([-20, -14, -10, 18, -2, -14]); L([2, -14, 10, 18, 20, -14]); L([-24, -14, 24, -14]); break;
+    case 'scythe': L([-14, 24, 10, -22]); cx.beginPath(); cx.moveTo(10, -22); cx.quadraticCurveTo(-18, -26, -24, -6); cx.stroke(); break;
+    case 'flag': L([-8, 24, -8, -24]); L([-8, -24, 20, -14, -8, -4], false); C(-8, 24, 4); break;
+    case 'cross': L([0, -26, 0, 26]); L([-16, -10, 16, -10]); C(0, -10, 24, 0, 6.283); break;
+    case 'crow': L([-24, 4, -6, -6, 0, -18, 6, -6, 24, 4]); L([-6, -6, 0, 10, 6, -6]); break;
+    case 'mallet': L([-20, 22, 10, -8]); cx.save(); cx.translate(14, -12); cx.rotate(-.78); cx.strokeRect(-14, -7, 28, 14); cx.restore(); break;
+    case 'jug': L([-12, 24, -16, 0, -8, -10, -8, -22, 8, -22, 8, -10, 16, 0, 12, 24], true); C(18, -2, 8, -1.6, 1.6); break;
+    case 'bars': cx.strokeRect(-20, -22, 40, 44); for (const xx of [-10, 0, 10]) L([xx, -22, xx, 22]); break;
+    case 'peak': L([-26, 20, -6, -18, 4, -2, 12, -14, 26, 20], true); L([-12, -6, -6, -18, 0, -6]); break;
+    case 'el': cx.strokeRect(-22, -12, 44, 18); L([-14, 6, -14, 24]); L([14, 6, 14, 24]); L([-26, -18, 26, -18]); break;
+    case 'wave': cx.beginPath(); for (let k = -26; k <= 26; k++) { const yy = Math.sin(k / 4) * 14 * Math.cos(k / 26); k === -26 ? cx.moveTo(k, yy) : cx.lineTo(k, yy); } cx.stroke(); break;
+    case 'drop': cx.beginPath(); cx.moveTo(0, -24); cx.quadraticCurveTo(22, 6, 0, 22); cx.quadraticCurveTo(-22, 6, 0, -24); cx.stroke(); C(0, 8, 5); break;
+    case 'bug': cx.beginPath(); cx.ellipse(0, 4, 13, 18, 0, 0, 6.283); cx.stroke(); L([0, -14, 0, 22]); for (const yy of [-4, 6, 16]) { L([-13, yy, -24, yy - 6]); L([13, yy, 24, yy - 6]); } break;
+    case 'mask': cx.beginPath(); cx.ellipse(0, 0, 18, 24, 0, 0, 6.283); cx.stroke(); L([-10, -6, -3, -4]); L([3, -4, 10, -6]); cx.beginPath(); cx.arc(0, 10, 7, .2, 2.9); cx.stroke(); break;
+    case 'dish': cx.beginPath(); cx.ellipse(-4, -4, 18, 9, -.6, 0, Math.PI); cx.stroke(); L([-4, -4, 10, -20]); L([10, -20, 4, -10, 16, -14, 12, -26]); L([-4, 4, -10, 24, 10, 24, -4, 4]); break;
+  }
+  cx.restore(); noGlow();
+}
+function title(t, x, y, size, col, align = 'center') { cx.font = `${size}px Anton, Impact, 'Arial Narrow', sans-serif`; cx.textAlign = align; glow(col, 18); cx.fillText(t, x, y); noGlow(); }
+function pixel(t, x, y, size, col, align = 'center') { cx.font = `${size}px Pixel, 'Courier New', monospace`; cx.textAlign = align; glow(col, 8); cx.fillStyle = col; cx.fillText(String(t).toUpperCase(), x, y); noGlow(); }
+function blinkOn() { return Math.floor(performance.now() / 550) % 2 === 0; }
+// Title-screen mode rows. One source of truth so what is drawn is exactly what is tappable.
+const MENU_Y = [492, 566], MENU_W = 215, MENU_H = 36;
+const menuRect = i => ({ x0: AW / 2 - MENU_W, y0: MENU_Y[i] - MENU_H, x1: AW / 2 + MENU_W, y1: MENU_Y[i] + MENU_H });
+function menuHit(p) { for (let i = 0; i < MODES.length; i++) { const r = menuRect(i);
+  if (p.x >= r.x0 && p.x <= r.x1 && p.y >= r.y0 && p.y <= r.y1) return i; } return -1; }
+function synthFloor(col) { const hz = 470; cx.save(); cx.globalAlpha = .4; glow(col, 6); cx.strokeStyle = col; cx.lineWidth = 1; cx.beginPath(); cx.moveTo(0, hz); cx.lineTo(AW, hz); cx.stroke(); const off = (performance.now() / 40) % 30;
+  for (let i = 0; i < 9; i++) { const y = hz + Math.pow((i * 30 + off) / 270, 2) * (AH - hz); cx.globalAlpha = .08 + .3 * (y - hz) / (AH - hz); cx.beginPath(); cx.moveTo(0, y); cx.lineTo(AW, y); cx.stroke(); }
+  cx.globalAlpha = .25; for (let i = -12; i <= 12; i++) { cx.beginPath(); cx.moveTo(AW / 2 + i * 14, hz); cx.lineTo(AW / 2 + i * 120, AH); cx.stroke(); } noGlow(); cx.restore(); }
+function small(t, x, y, size, col, align = 'center', italic = false) { cx.font = `${italic ? 'italic ' : ''}${size}px Georgia, serif`; cx.textAlign = align; cx.fillStyle = col; cx.fillText(t, x, y); }
+function spaced(t, x, y, size, col) { cx.font = `${size}px Anton, Impact, sans-serif`; cx.textAlign = 'center'; glow(col, 8); cx.fillText(t.split('').join(String.fromCharCode(8202)), x, y); noGlow(); }
+
+function drawFoe(f, col) {
+  glow(col, 10); cx.lineWidth = 2; const r = f.r, a = f.t / 20;
+  cx.save(); cx.translate(f.x, f.y); cx.rotate(f.face || 0);
+  const nose = () => { cx.beginPath(); cx.moveTo(r * .75, 0); cx.lineTo(r * 1.25, 0); cx.stroke(); };
+  switch (f.kind) {
+    case 'grunt': cx.strokeRect(-r * .7, -r * .7, r * 1.4, r * 1.4); cx.beginPath(); cx.moveTo(0, -r * .7); cx.lineTo(0, r * .7); cx.stroke(); nose(); break;
+    case 'drift': cx.beginPath(); for (let k = 0; k < 5; k++) { const q = k * 1.2566; cx.lineTo(Math.cos(q) * r, Math.sin(q) * r); } cx.closePath(); cx.stroke(); nose(); break;
+    case 'shoot': cx.beginPath(); cx.moveTo(r, 0); cx.lineTo(-r, r); cx.lineTo(-r, -r); cx.closePath(); cx.stroke(); cx.beginPath(); cx.arc(-r * .2, 0, 3, 0, 6.28); cx.fill(); cx.beginPath(); cx.moveTo(r, 0); cx.lineTo(r * 1.5, 0); cx.stroke(); break;
+    case 'tank': cx.globalAlpha = .9; cx.strokeRect(-r, -r, r * 2, r * 2); cx.strokeRect(-r * .5, -r * .5, r, r); cx.beginPath(); cx.moveTo(r * .5, 0); cx.lineTo(r * 1.4, 0); cx.stroke(); cx.globalAlpha = 1; break;
+    case 'spawn': for (let k = 0; k < 3; k++) { cx.rotate(2.094); cx.beginPath(); cx.arc(r * .6, 0, r * .5, 0, 6.28); cx.stroke(); } nose(); break;
+    case 'split': cx.beginPath(); cx.arc(0, 0, r, 0, 6.28); cx.stroke(); cx.beginPath(); cx.moveTo(-r, 0); cx.lineTo(r, 0); cx.moveTo(0, -r); cx.lineTo(0, r); cx.stroke(); nose(); break;
+    case 'dash': cx.beginPath(); cx.moveTo(r * 1.3, 0); cx.lineTo(-r, r * .8); cx.lineTo(-r * .4, 0); cx.lineTo(-r, -r * .8); cx.closePath(); cx.stroke(); break;
+    case 'orbit': cx.beginPath(); cx.ellipse(0, 0, r, r * .4, 0, 0, 6.28); cx.stroke(); cx.beginPath(); cx.arc(0, 0, 3, 0, 6.28); cx.fill(); nose(); break;
+  }
+  cx.restore(); noGlow();
+}
+function draw() {
+  if (state !== lastState) { const L0 = LEVELS[levelIx];
+    if (state === 'title') music('title'); else if (state === 'play' || state === 'card') music(BOOK_TRACK[L0.book] || 'level_terminus');
+    else if (state === 'clear') { music(''); sting('sting_clear'); } else if (state === 'over') { music(''); sting('sting_over'); } else if (state === 'won') { music(''); sting('sting_won'); }
+    lastState = state; }
+  if (state === 'play' && boss && MUS.name !== 'boss') music('boss');
+  const showChrome = (state === 'title' || state === 'over' || state === 'won');
+  booksEl.style.display = showChrome ? 'block' : 'none';
+  otherEl.style.display = showChrome ? 'flex' : 'none';
+  cx.fillStyle = '#000'; cx.fillRect(0, 0, AW, AH);
+  const L = LEVELS[levelIx] || LEVELS[0];
+  if (state === 'title') return drawTitle();
+  if (state === 'card') return drawCard(L);
+  // arena border
+  glow(L.col, 10); cx.lineWidth = 1.5; cx.globalAlpha = .45; cx.setLineDash([10, 10]); cx.strokeRect(1, TOP, AW - 2, AH - TOP - 1); cx.setLineDash([]); cx.globalAlpha = 1; noGlow();
+  // faint clan icon watermark
+  cx.globalAlpha = .07; icon(L.icon, AW / 2, AH / 2 + 20, 260, L.col); cx.globalAlpha = 1;
+  // HUD
+  title(L.n, 14, 32, 22, L.col, 'left');
+  const nw = cx.measureText(L.n).width;
+  pixel(ENDLESS() ? `WAVE ${wave}` : `LV ${levelIx + 1}/${LEVELS.length}`, 14 + nw + 20, 30, 10, '#888', 'left');
+  if (ENDLESS() && mult > 1) pixel('x' + String(mult).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, ''), AW - 14, 52, 11, '#ffd23f', 'right');
+  pixel(String(score).padStart(7, '0'), AW - 14, 32, 16, '#fff', 'right');
+  for (let k = 0; k < lives; k++) { glow('#fff', 8); cx.beginPath(); cx.arc(AW - 170 - k * 18, 24, 5, 0, 6.28); cx.stroke(); noGlow(); }
+  // survivors
+  for (const p of people) { glow('#ffffff', 10); cx.lineWidth = 2; cx.beginPath(); cx.arc(p.x, p.y - 5, 3.5, 0, 6.28); cx.stroke(); cx.beginPath(); cx.moveTo(p.x, p.y - 1); cx.lineTo(p.x, p.y + 7); cx.moveTo(p.x - 5, p.y + 2); cx.lineTo(p.x + 5, p.y + 2); cx.stroke(); noGlow(); }
+  for (const f of foes) drawFoe(f, f.hp === Infinity ? '#888' : L.col);
+  if (boss) { ring(boss.x, boss.y, boss.r + 10, L.col); cx.save(); cx.translate(boss.x, boss.y); cx.rotate((boss.face || -Math.PI / 2) + Math.PI / 2); icon(L.icon, 0, 0, boss.r * 1.3, L.col); cx.restore();
+    cx.fillStyle = '#222'; cx.fillRect(AW / 2 - 200, 52, 400, 6); glow(L.col, 8); cx.fillRect(AW / 2 - 200, 52, 400 * boss.hp / boss.max, 6); noGlow();
+    small(boss.name, AW / 2, 74, 14, L.col, 'center', true); }
+  glow('#fff', 6); for (const s of shots) { cx.fillRect(s.x - 2, s.y - 2, 4, 4); } noGlow();
+  glow('#ff3b3b', 10); for (const s of eshots) { cx.beginPath(); cx.arc(s.x, s.y, s.big ? 8 + Math.sin(s.life / 3) * 2 : 3.5, 0, 6.28); cx.fill(); } noGlow();
+  // player: the Immune
+  if (!(P.inv > 0 && Math.floor(P.inv / 6) % 2)) { glow('#ffffff', 16); cx.lineWidth = 2.4; cx.save(); cx.translate(P.x, P.y); cx.rotate(P.ang + Math.PI / 2); cx.beginPath(); cx.moveTo(0, -11); cx.lineTo(9, 8); cx.lineTo(0, 3); cx.lineTo(-9, 8); cx.closePath(); cx.stroke(); cx.restore(); noGlow(); }
+  for (const q of parts) { cx.globalAlpha = Math.min(1, q.life / 20); if (q.txt) small(String(q.txt), q.x, q.y, 14, '#fff'); else { glow(q.col, 6); cx.fillRect(q.x - 1.5, q.y - 1.5, 3, 3); noGlow(); } } cx.globalAlpha = 1;
+  if (flash) { cx.fillStyle = `rgba(255,255,255,${flash / 40})`; cx.fillRect(0, 0, AW, AH); }
+  if (paused) { title('PAUSED', AW / 2, AH / 2, 48, '#fff'); }
+  if (state === 'clear') overlay(ENDLESS() ? 'WAVE ' + wave + ' CLEARED' : 'CLAN BROKEN',
+    ENDLESS() ? `The ${L.n.toLowerCase()} are down. Wave ${wave + 1} is already moving.` : `${L.boss} is down. Survivors saved this run count toward your score.`,
+    L.col, ENDLESS() ? 'Tap or press Enter for the next wave' : 'Tap or press Enter for the next clan');
+  if (state === 'over') overlay('THE SIGNAL TAKES YOU',
+    ENDLESS() ? `Wave ${wave} · Score ${score} · Best ${bestLS} on wave ${bestWave}` : `Score ${score} · Best ${best}`,
+    '#ff2b4a', 'Tap or press Enter');
+  if (state === 'won') overlay('YOU OUTLIVED THE SIGNAL', `${LEVELS.length === 20 ? 'All twenty clans' : 'Every clan in the book'} broken. Score ${score}`, '#4fe3ff', 'Read the books: ' + AUTHOR);
+}
+function overlay(t, sub, col, foot) { cx.fillStyle = 'rgba(0,0,0,.78)'; cx.fillRect(0, 0, AW, AH); title(t, AW / 2, AH / 2 - 10, 54, col); small(sub, AW / 2, AH / 2 + 30, 17, '#ccc'); if (blinkOn()) pixel(foot, AW / 2, AH / 2 + 74, 10, '#999'); }
+function drawTitle() {
+  const col = '#4fe3ff', t = performance.now() / 1000;
+  synthFloor('#ff2bd6');
+  title('TERMINUS', AW / 2, 100, 78, col); small(BOOK ? BOOK_KEYS[BOOK].toUpperCase() + ' · ' + LEVELS.length + ' CLANS' : 'CLANS', AW / 2, 128, 20, col, 'center', true);
+  const bem = BOOK && EMBLEM[BOOK_KEYS[BOOK]];
+  if (bem && bem.complete && bem.naturalWidth) { cx.drawImage(bem, AW / 2 - 105, 156, 210, 210); } else { ring(AW / 2, 262, 98 + Math.sin(t * 2) * 2, col); icon('dish', AW / 2, 262, 106, col); }
+  small(BOOK ? 'Every clan from the book. One Signal.' : 'Twenty clans. Twenty bosses. One Signal.', AW / 2, 404, 17, '#ddd', 'center', true);
+  spaced(AUTHOR.toUpperCase(), AW / 2, 438, 19, col);
+  const rows = [
+    { t: 'CAMPAIGN',   sub: BOOK ? 'Every clan in the book, end to end' : 'Twenty clans, end to end', hi: best ? `Hi ${String(best).padStart(7, '0')}` : '' },
+    { t: 'LAST STAND', sub: 'Endless waves · a boss every fifth', hi: bestWave ? `Best wave ${bestWave} · ${String(bestLS).padStart(7, '0')}` : '' }
+  ];
+  rows.forEach((r, i) => {
+    const sel = i === menuIx, c = sel ? col : '#55707a', box = menuRect(i);
+    cx.save(); cx.globalAlpha = sel ? 1 : .55; cx.strokeStyle = c; cx.lineWidth = sel ? 2 : 1;
+    if (sel) glow(col, 12); cx.strokeRect(box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0); noGlow(); cx.restore();
+    pixel(r.t, AW / 2, MENU_Y[i] - 2, sel ? 17 : 15, sel ? '#fff' : c);
+    small(r.sub, AW / 2, MENU_Y[i] + 16, 13, sel ? '#aeb9bd' : '#5d7076');
+    if (r.hi) pixel(r.hi, box.x1 - 10, MENU_Y[i] - 14, 9, sel ? '#ffd23f' : '#4c6168', 'right');
+    if (sel && blinkOn()) pixel('>', box.x0 - 16, MENU_Y[i] + 3, 15, col, 'center');
+  });
+  if (blinkOn()) pixel('Up / down to choose · tap or press start', AW / 2, 606, 10, '#8a9ba1');
+}
+function drawCard(L) {
+  title(L.n, AW / 2, 110, L.n.length > 18 ? 52 : 68, L.col); pixel(ENDLESS() ? (waveBoss ? `Wave ${wave} · boss wave` : `Wave ${wave}`) : `Stage ${levelIx + 1} of ${LEVELS.length}`, AW / 2, 148, 12, L.col); small(`from ${L.book}`, AW / 2, 172, 16, '#aaa', 'center', true);
+  const em = EMBLEM[L.book.split(' · ')[0]]; if (em && em.complete && em.naturalWidth) { cx.globalAlpha = .95; cx.drawImage(em, AW - 132, 18, 112, 112); cx.globalAlpha = 1; }
+  ring(AW / 2, 330, 118, L.col); icon(L.icon, AW / 2, 330, 120, L.col);
+  small(ENDLESS() && !waveBoss ? 'Clan: ' + L.n : 'Boss: ' + L.boss, AW / 2, 495, 20, '#ddd', 'center', true);
+  small(ENDLESS() ? `Save the ${L.survivors} Immunes. Hold the line.` : `Save the ${L.survivors} Immunes. Break the clan.`, AW / 2, 525, 15, '#999');
+  spaced(AUTHOR.toUpperCase(), AW / 2, 585, 20, L.col);
+  if (cardT > 30 && blinkOn()) pixel('Press start', AW / 2, 622, 12, '#fff');
+}
+// ---- Loop ----
+let acc = 0, last = performance.now();
+const STEP = 1000 / 60;
+
+// ---- Render interpolation ----
+// The simulation runs on a fixed 60 Hz step; displays refresh at 60, 120 or 144 Hz
+// and never in lockstep with it. Drawing raw simulation positions therefore puts
+// 0, 1 or 2 steps of movement into each rendered frame: measured on a 120 Hz
+// display, half of all frames did not move at all and the other half jumped
+// double. That is what reads as blocky motion that does not track.
+// Fix: keep the fixed step (it keeps the physics and all the tuning identical)
+// and draw between the previous step and the current one, by however much of the
+// accumulator is left over. Seam-aware, so an object crossing the wrap boundary
+// is not smeared back across the arena, and angles take the short way round.
+let INTERP = [];
+function snapshotPrev() {            // runs before each step: where everything was
+  INTERP = [];
+  const add = o => { if (o) { o.px = o.x; o.py = o.y; o.pang = o.ang; o.pface = o.face; INTERP.push(o); } };
+  add(P); add(boss);
+  for (const arr of [foes, shots, eshots, people, parts]) if (arr) for (const o of arr) add(o);
+}
+const shortArc = d => Math.atan2(Math.sin(d), Math.cos(d));
+let LAST_DRAW = null;
+function drawInterpolated() {
+  const a = acc < 0 ? 0 : acc > STEP ? 1 : acc / STEP, fh = FH();
+  // Only objects still alive this frame, and only those that have a previous step.
+  const live = INTERP.filter(o => o.px !== undefined && !o.dead);
+  for (const o of live) {
+    o._x = o.x; o._y = o.y;
+    const dx = o.x - o.px, dy = o.y - o.py;
+    // A jump of more than half the arena is a wrap, not travel: interpolate the
+    // short way across the seam and re-wrap. Everything else is a plain lerp, so
+    // enemy shots that legitimately leave the arena are never pulled back in.
+    if (Math.abs(dx) > AW / 2) { o.x = o.px + wd(dx, AW) * a; if (o.x < 0) o.x += AW; else if (o.x >= AW) o.x -= AW; }
+    else o.x = o.px + dx * a;
+    if (Math.abs(dy) > fh / 2) { o.y = o.py + wd(dy, fh) * a; if (o.y < TOP) o.y += fh; else if (o.y >= AH) o.y -= fh; }
+    else o.y = o.py + dy * a;
+    if (o.ang !== undefined && o.pang !== undefined) { o._ang = o.ang; o.ang = o.pang + shortArc(o.ang - o.pang) * a; }
+    if (o.face !== undefined && o.pface !== undefined) { o._face = o.face; o.face = o.pface + shortArc(o.face - o.pface) * a; }
+  }
+  LAST_DRAW = P ? { x: P.x, y: P.y, ang: P.ang } : null;
+  try { draw(); }
+  finally {
+    for (const o of live) {
+      o.x = o._x; o.y = o._y;
+      if (o._ang !== undefined) o.ang = o._ang;
+      if (o._face !== undefined) o.face = o._face;
+    }
+  }
+}
+function loop(now) {
+  acc += Math.min(100, now - last); last = now;
+  while (acc >= STEP) { snapshotPrev(); update(); acc -= STEP; }
+  drawInterpolated(); requestAnimationFrame(loop);
+}
+// keep progress across page updates
+{ const h = window.claude?.hot; h?.snapshot?.(() => ({ levelIx, score, lives })); const boot = d => { if (d && d.levelIx != null) { score = d.score | 0; lives = d.lives || 3; startLevel(d.levelIx); } };
+  h?.ready ? h.ready(boot) : boot(h?.data); }
+requestAnimationFrame(loop);
+// test hook (used by automated tests only)
+window.__tc = { get drawn() { return LAST_DRAW; }, get ang() { return P ? P.ang : null; }, LEVELS, start: i => startLevel(i), wave: w => { mode = 'last'; menuIx = 1; startWave(w); }, pick: i => { menuIx = i; }, get menu() { return MODES.map((m, i) => ({ m, rect: menuRect(i) })); }, get s() { return { state, levelIx, score, lives, mode, wave, mult, menuIx, waveBoss, foes: foes ? foes.length : 0, boss: !!boss }; }, play: () => { state = 'play'; }, killAll: () => { foes = foes.filter(f => f.hp === Infinity); }, killBoss: () => { if (boss) { boss.hp = 1; boss.x = P.x; boss.y = Math.max(80, P.y - 90); } }, godMode: () => { P.inv = 1e9; } };
+</script>
+</body>
+</html>
